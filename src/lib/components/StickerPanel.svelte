@@ -4,7 +4,7 @@
   import { uid } from "../geometry";
   import { layerToPath } from "../place";
   import type { ImageObj, Obj, StickerParams, TraceResult } from "../types";
-  import { arrangeUnits } from "../actions";
+  import { arrangeUnits } from "../actions.svelte";
   import Icon from "./Icon.svelte";
   import { t } from "../i18n.svelte";
   import Segmented from "./Segmented.svelte";

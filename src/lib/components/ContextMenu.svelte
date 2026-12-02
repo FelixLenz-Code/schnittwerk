@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { CUT_TYPES, flip, putTextOnPath, selectedPaths, setCutColor, textOnPathPair } from "../actions";
+  import { CUT_TYPES, flip, putTextOnPath, selectedPaths, setCutColor, textOnPathPair } from "../actions.svelte";
   import { editor } from "../editor.svelte";
   import { t } from "../i18n.svelte";
   import { copySelection, paste } from "../io.svelte";

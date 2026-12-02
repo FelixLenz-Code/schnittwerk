@@ -1,7 +1,7 @@
 <script lang="ts">
   // Side panel when nothing is selected: tools that act on the whole sheet.
   // (Mat / paper is chosen with the switch at the top left of the canvas.)
-  import { addWeeding, frameSelection, nestSelection } from "../actions";
+  import { addWeeding, frameSelection, nestSelection } from "../actions.svelte";
   import { editor } from "../editor.svelte";
   import { t } from "../i18n.svelte";
   import { importDialog } from "../io.svelte";

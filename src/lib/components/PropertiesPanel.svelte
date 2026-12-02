@@ -11,7 +11,7 @@
   import { refreshShape, rememberSpec, SHAPE_NAMES } from "../shapes";
   import Slider from "./Slider.svelte";
   import { t } from "../i18n.svelte";
-  import { addWeeding, BOOL_OPS, combine, CUT_TYPES, flip, frameSelection, nestSelection, putTextOnPath, setCutColor, textOnPathPair } from "../actions";
+  import { addWeeding, BOOL_OPS, combine, CUT_TYPES, flip, frameSelection, nestSelection, putTextOnPath, setCutColor, textOnPathPair } from "../actions.svelte";
   import { perspective } from "../perspective.svelte";
   import { openSection, ui } from "../ui.svelte";
   import PixScanSection from "./PixScanSection.svelte";

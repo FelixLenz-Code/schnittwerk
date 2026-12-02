@@ -1,6 +1,6 @@
 <script lang="ts">
   // Classic menu bar: Datei, Bearbeiten, Objekt, Ansicht, Plotter, Hilfe.
-  import { BOOL_OPS, combine, flip, putTextOnPath, selectedPaths, textOnPathPair } from "../actions";
+  import { BOOL_OPS, combine, flip, putTextOnPath, selectedPaths, textOnPathPair } from "../actions.svelte";
   import { api } from "../api";
   import { customMat, editor, matKindOf, MATS, PAGES, rollMat, type PageName } from "../editor.svelte";
   import { fmt } from "../geometry";
