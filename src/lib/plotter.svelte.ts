@@ -134,6 +134,8 @@ class PlotterStore {
   knownBle = $state<KnownBle | null>(loadBle());
   /** An automatic Bluetooth reconnect is in progress. */
   reconnecting = $state(false);
+  /** Scan or connect started from the device menu: no automatic reconnect meanwhile. */
+  manualBle = $state(false);
   #lastAttempt = 0;
 
   rememberBle(d: KnownBle) {
@@ -270,7 +272,7 @@ class PlotterStore {
   /** Reconnects to the remembered Bluetooth cutter while nothing is connected. */
   autoReconnect() {
     const known = this.knownBle;
-    if (!known || this.status.connected || this.reconnecting || this.busy) return;
+    if (!known || this.status.connected || this.reconnecting || this.manualBle || this.busy) return;
     if (Date.now() - this.#lastAttempt < RECONNECT_MS) return;
     this.#lastAttempt = Date.now();
     this.reconnecting = true;

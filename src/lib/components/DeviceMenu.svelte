@@ -18,6 +18,7 @@
 
   async function scan() {
     scanning = true;
+    plotter.manualBle = true;
     devices = [];
     try {
       devices = await api.bleScan();
@@ -25,12 +26,14 @@
       editor.error(e);
     } finally {
       scanning = false;
+      plotter.manualBle = false;
       scanned = true;
     }
   }
 
   async function connect(d: BleDevice) {
     connecting = d.id;
+    plotter.manualBle = true;
     try {
       const name = await api.bleConnect(d.id);
       plotter.rememberBle({ id: d.id, name: d.name || name });
@@ -41,6 +44,7 @@
       editor.error(e);
     } finally {
       connecting = null;
+      plotter.manualBle = false;
     }
   }
 

@@ -16,6 +16,8 @@
     | { kind: "move"; start: Vec2; orig: Map<string, Vec2>; moved: boolean; axisLock: boolean; box0: AABB | null; targets: Targets }
     | { kind: "scale"; id: string; hx: number; hy: number; w0: number; h0: number; anchor: Vec2; rot: number; moved: boolean; free: boolean }
     | { kind: "rotate"; id: string; c: Vec2; a0: number; rot0: number; moved: boolean }
+    | { kind: "gscale"; hx: number; hy: number; box0: AABB; anchor: Vec2; orig: Map<string, Snap>; moved: boolean }
+    | { kind: "grotate"; c: Vec2; a0: number; delta: number; box0: AABB; orig: Map<string, Snap>; moved: boolean }
     | { kind: "marquee"; start: Vec2; cur: Vec2; additive: boolean }
     | { kind: "draw"; shape: ShapeTool; start: Vec2; cur: Vec2; targets: Targets }
     | { kind: "line"; start: Vec2; cur: Vec2; targets: Targets }
@@ -28,6 +30,8 @@
     | { kind: "nodeMarquee"; start: Vec2; cur: Vec2; additive: boolean };
 
   type Targets = { xs: number[]; ys: number[] };
+  /** Box of an object before a group transform. */
+  type Snap = { x: number; y: number; w: number; h: number; rot: number };
 
   let svg: SVGSVGElement;
   let drag = $state<Drag | null>(null);
@@ -228,8 +232,33 @@
       return;
     }
 
+    // Several objects: the handles of the common frame scale / rotate them together.
+    if (handle && editor.selected.length > 1) {
+      const movable = editor.selected.filter((o) => !o.locked);
+      const box0 = aabb(movable);
+      if (!box0) return;
+      const orig = new Map(movable.map((o) => [o.id, { x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot }]));
+      if (handle === "rot") {
+        const c = { x: (box0.x0 + box0.x1) / 2, y: (box0.y0 + box0.y1) / 2 };
+        drag = { kind: "grotate", c, a0: Math.atan2(p.y - c.y, p.x - c.x), delta: 0, box0, orig, moved: false };
+      } else {
+        const [hx, hy] = handle.split(",").map(Number);
+        const pick = (h: number, a: number, b: number) => (h === 0 ? (a + b) / 2 : h > 0 ? a : b);
+        drag = { kind: "gscale", hx, hy, box0, orig, moved: false, anchor: { x: pick(hx, box0.x0, box0.x1), y: pick(hy, box0.y0, box0.y1) } };
+      }
+      return;
+    }
+
     const objId = target.closest("[data-obj]")?.getAttribute("data-obj");
     const obj = objId ? editor.byId(objId) : undefined;
+    // An empty spot inside the frame of several selected objects moves them all.
+    const inMulti = !obj && !e.shiftKey && multiBox && p.x >= multiBox.x0 && p.x <= multiBox.x1 && p.y >= multiBox.y0 && p.y <= multiBox.y1;
+    if (inMulti) {
+      const movable = editor.selected.filter((o) => !o.locked);
+      const orig = new Map(movable.map((o) => [o.id, { x: o.x, y: o.y }]));
+      drag = { kind: "move", start: p, orig, moved: false, axisLock: false, box0: aabb(movable), targets: snapTargets(new Set(orig.keys())) };
+      return;
+    }
     if (obj && !obj.locked) {
       const unit = editor.expandGroups([obj.id]);
       if (e.shiftKey) {
@@ -332,6 +361,61 @@
         if (e.shiftKey) r = Math.round(r / 15) * 15;
         else if (editor.gridSnap && !e.altKey) r = Math.round(r / editor.rotStep) * editor.rotStep;
         o.rot = ((r % 360) + 360) % 360;
+        break;
+      }
+
+      case "gscale": {
+        const b = drag.box0;
+        const w0 = Math.max(1e-6, b.x1 - b.x0), h0 = Math.max(1e-6, b.y1 - b.y0);
+        if (!drag.moved) {
+          editor.checkpoint("Größe ändern");
+          drag.moved = true;
+        }
+        const v = { x: p.x - drag.anchor.x, y: p.y - drag.anchor.y };
+        let sx = 1, sy = 1;
+        if (drag.hx !== 0 && drag.hy !== 0 && !e.shiftKey) {
+          // Proportional: project the drag onto the frame diagonal.
+          const dir = { x: drag.hx * w0, y: drag.hy * h0 };
+          sx = sy = Math.max(0.01, (v.x * dir.x + v.y * dir.y) / (dir.x * dir.x + dir.y * dir.y));
+        } else {
+          if (drag.hx !== 0) sx = Math.max(0.01, (v.x * drag.hx) / w0);
+          if (drag.hy !== 0) sy = Math.max(0.01, (v.y * drag.hy) / h0);
+        }
+        for (const o of editor.selected) {
+          const s0 = drag.orig.get(o.id);
+          if (!s0) continue;
+          const cx = drag.anchor.x + (s0.x + s0.w / 2 - drag.anchor.x) * sx;
+          const cy = drag.anchor.y + (s0.y + s0.h / 2 - drag.anchor.y) * sy;
+          // Rotated objects get the frame's stretch along their own axes
+          // (exact for uniform scaling and for multiples of 90°).
+          const cs = Math.cos((s0.rot * Math.PI) / 180), sn = Math.sin((s0.rot * Math.PI) / 180);
+          const w = Math.max(0.1, s0.w * Math.hypot(cs * sx, sn * sy));
+          const h = Math.max(0.1, s0.h * Math.hypot(sn * sx, cs * sy));
+          o.w = w;
+          o.h = h;
+          o.x = cx - w / 2;
+          o.y = cy - h / 2;
+        }
+        break;
+      }
+
+      case "grotate": {
+        if (!drag.moved) {
+          editor.checkpoint("Drehen");
+          drag.moved = true;
+        }
+        let d = ((Math.atan2(p.y - drag.c.y, p.x - drag.c.x) - drag.a0) * 180) / Math.PI;
+        if (e.shiftKey) d = Math.round(d / 15) * 15;
+        else if (editor.gridSnap && !e.altKey) d = Math.round(d / editor.rotStep) * editor.rotStep;
+        drag.delta = d;
+        for (const o of editor.selected) {
+          const s0 = drag.orig.get(o.id);
+          if (!s0) continue;
+          const c = rotate({ x: s0.x + s0.w / 2 - drag.c.x, y: s0.y + s0.h / 2 - drag.c.y }, d);
+          o.x = drag.c.x + c.x - s0.w / 2;
+          o.y = drag.c.y + c.y - s0.h / 2;
+          o.rot = (((s0.rot + d) % 360) + 360) % 360;
+        }
         break;
       }
 
@@ -440,6 +524,11 @@
     } else if (drag?.kind === "scale" && drag.moved) {
       const o = editor.byId(drag.id);
       if (o?.type === "path") refreshShape(o);
+    } else if (drag?.kind === "gscale" && drag.moved) {
+      for (const id of drag.orig.keys()) {
+        const o = editor.byId(id);
+        if (o?.type === "path") refreshShape(o);
+      }
     } else if (drag?.kind === "line") {
       if (Math.hypot(drag.cur.x - drag.start.x, drag.cur.y - drag.start.y) * z > 3) {
         editor.add([makeLine(drag.start, drag.cur)], true, "Zeichnen");
@@ -888,7 +977,32 @@
         {/if}
       {/each}
       {#if multiBox}
-        <rect x={multiBox.x0} y={multiBox.y0} width={multiBox.x1 - multiBox.x0} height={multiBox.y1 - multiBox.y0} fill="none" stroke="var(--accent)" stroke-width={px(1.2)} pointer-events="none" />
+        <!-- While rotating, the frame turns with the objects instead of growing. -->
+        {@const b = drag?.kind === "grotate" ? drag.box0 : multiBox}
+        {@const bw = b.x1 - b.x0}
+        {@const bh = b.y1 - b.y0}
+        {@const anyMovable = editor.selected.some((o) => !o.locked)}
+        <g transform="translate({b.x0} {b.y0}) rotate({drag?.kind === 'grotate' ? drag.delta : 0} {bw / 2} {bh / 2})">
+          <rect width={bw} height={bh} fill="none" stroke="var(--accent)" stroke-width={px(1.2)} pointer-events="none" />
+          {#if anyMovable}
+            <line x1={bw / 2} y1="0" x2={bw / 2} y2={-px(26)} stroke="var(--accent)" stroke-width={px(1.2)} />
+            <circle data-handle="rot" cx={bw / 2} cy={-px(26)} r={px(5.5)} fill="var(--panel)" stroke="var(--accent)" stroke-width={px(1.5)} style:cursor="grab" />
+            {#each HANDLES as [hx, hy]}
+              <rect
+                data-handle="{hx},{hy}"
+                x={((hx + 1) / 2) * bw - px(4.5)}
+                y={((hy + 1) / 2) * bh - px(4.5)}
+                width={px(9)}
+                height={px(9)}
+                rx={px(2)}
+                fill="var(--panel)"
+                stroke="var(--accent)"
+                stroke-width={px(1.5)}
+                style:cursor={hx === 0 ? "ns-resize" : hy === 0 ? "ew-resize" : hx === hy ? "nwse-resize" : "nesw-resize"}
+              />
+            {/each}
+          {/if}
+        </g>
       {/if}
       {#if single}
         <g transform="translate({single.x} {single.y}) rotate({single.rot} {single.w / 2} {single.h / 2})">

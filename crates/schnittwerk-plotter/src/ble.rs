@@ -382,16 +382,21 @@ impl Transport for BleTransport {
 impl Drop for BleTransport {
     fn drop(&mut self) {
         // Disconnect and shut the runtime down on a plain thread, so dropping
-        // a connection is safe from any context.
+        // a connection is safe from any context. Wait (briefly) until the
+        // link is down: a new connection to the same cutter right after must
+        // not be cut off by this late disconnect.
         if let Some(rt) = self.rt.take() {
-            if let Some(t) = self.notify_task.lock().unwrap().take() {
+            if let Some(t) = self.notify_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 t.abort();
             }
             let p = self.peripheral.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = rt.block_on(p.disconnect());
+                let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), p.disconnect()).await });
+                let _ = tx.send(());
                 drop(rt);
             });
+            let _ = rx.recv_timeout(Duration::from_secs(6));
         }
     }
 }

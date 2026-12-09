@@ -13,6 +13,13 @@ use tauri::{AppHandle, Emitter, State as TauriState};
 #[derive(Default)]
 pub struct PlotterManager {
     conn: Mutex<Option<Arc<Plotter>>>,
+    /// Bluetooth id of the current connection (valid while `conn` is a Bluetooth link).
+    ble_id: Mutex<Option<String>>,
+    /// Serializes Bluetooth scans and connects: two at once (e.g. the
+    /// automatic reconnect and a click on "Connect") get in each other's way
+    /// at BlueZ, and replacing one link with another to the same cutter
+    /// would disconnect the new one.
+    ble_op: Mutex<()>,
     busy: AtomicBool,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
@@ -117,9 +124,13 @@ fn status_blocking(mgr: &PlotterManager) -> Result<StatusInfo, String> {
 
 /// Scans for cutters via Bluetooth LE (takes a few seconds).
 #[tauri::command]
-pub async fn ble_scan() -> Result<Vec<schnittwerk_plotter::ble::BleDevice>, String> {
-    tauri::async_runtime::spawn_blocking(|| schnittwerk_plotter::ble::scan(5).map_err(|e| e.to_string()))
-        .await
+pub async fn ble_scan(app: AppHandle) -> Result<Vec<schnittwerk_plotter::ble::BleDevice>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mgr = tauri::Manager::state::<PlotterManager>(&app);
+        let _op = lock(&mgr.ble_op);
+        schnittwerk_plotter::ble::scan(5).map_err(|e| e.to_string())
+    })
+    .await
         .map_err(|e| e.to_string())?
 }
 
@@ -130,6 +141,22 @@ pub async fn ble_connect(id: String, app: AppHandle) -> Result<String, String> {
         return Err("Es läuft gerade ein Schnitt.".into());
     }
     tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let mgr = tauri::Manager::state::<PlotterManager>(&app);
+        let _op = lock(&mgr.ble_op);
+        // Already connected to this cutter (e.g. the automatic reconnect
+        // was faster): keep that link.
+        if let Some(p) = lock(&mgr.conn).as_ref() {
+            if p.connection() == "Bluetooth" && lock(&mgr.ble_id).as_deref() == Some(id.as_str()) && p.is_alive() {
+                return Ok(p.model.name.to_string());
+            }
+        }
+        if mgr.busy.load(Ordering::Relaxed) {
+            return Err("Es läuft gerade ein Schnitt.".into());
+        }
+        // Close an old link first and completely: dropping it later would
+        // disconnect the cutter again if it is the same device.
+        let old = lock(&mgr.conn).take();
+        drop(old);
         let (transport, name) = schnittwerk_plotter::ble::BleTransport::connect(&id).map_err(|e| e.to_string())?;
         let mut model = schnittwerk_plotter::ble::model_for(&name);
         let p = Plotter::with_transport(Box::new(transport), model.unwrap_or(schnittwerk_plotter::MODELS[0]));
@@ -143,10 +170,8 @@ pub async fn ble_connect(id: String, app: AppHandle) -> Result<String, String> {
             None => p,
         };
         let name = plotter.model.name.to_string();
-        // Replacing (and dropping) a previous connection happens here, on the
-        // worker thread, too.
-        let mgr = tauri::Manager::state::<PlotterManager>(&app);
         *lock(&mgr.conn) = Some(Arc::new(plotter));
+        *lock(&mgr.ble_id) = Some(id);
         Ok(name)
     })
     .await
