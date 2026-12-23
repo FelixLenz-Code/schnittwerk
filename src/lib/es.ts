@@ -747,6 +747,7 @@ export const ES: Record<string, string> = {
   "Plotter wird von einem anderen Programm benutzt.": "Otro programa está usando el plotter.",
   "Plotter per Bluetooth nicht gefunden – eingeschaltet und in Reichweite?": "No se encontró el plotter por Bluetooth – ¿está encendido y al alcance?",
   "Kein Bluetooth-Adapter gefunden.": "No se encontró ningún adaptador Bluetooth.",
+  "Verbindung zum Plotter bei der Passermarken-Suche verloren.": "Se perdió la conexión con el plotter al buscar las marcas de registro.",
   "Abgebrochen.": "Cancelado.",
   "Bild nicht mehr im Speicher – bitte neu laden.": "La imagen ya no está en memoria – vuelve a cargarla.",
   "Die Ecken bilden kein gültiges Viereck.": "Las esquinas no forman un cuadrilátero válido.",

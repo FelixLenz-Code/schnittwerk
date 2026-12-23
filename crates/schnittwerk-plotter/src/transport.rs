@@ -21,6 +21,10 @@ pub trait Transport: Send + Sync {
     fn is_alive(&self) -> bool {
         true
     }
+    /// Tries once to re-establish a lost connection, keeping the cutter's state.
+    fn reconnect(&self) -> Result<()> {
+        Err(Error::Other("Verbindung zum Plotter verloren.".into()))
+    }
     /// A job is running: ride out short connection dropouts (retry,
     /// reconnect) instead of failing at the first error.
     fn set_job_mode(&self, _on: bool) {}

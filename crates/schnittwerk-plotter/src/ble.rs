@@ -143,12 +143,35 @@ fn pieces(data: &[u8], max: usize) -> Vec<&[u8]> {
     out
 }
 
+/// BlueZ forgets an unpaired device some seconds after the link dropped; every
+/// call on it then fails until a scan has seen it again.
+async fn rediscover(central: &Adapter, peripheral: &Peripheral) -> Result<()> {
+    if peripheral.properties().await.is_ok() {
+        return Ok(());
+    }
+    crate::log("BLE device forgotten by the system – scanning");
+    central.start_scan(ScanFilter::default()).await.map_err(ble_err)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut known = false;
+    while !known && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        known = peripheral.properties().await.is_ok();
+    }
+    let _ = central.stop_scan().await;
+    if known {
+        Ok(())
+    } else {
+        Err(Error::Other("Plotter per Bluetooth nicht gefunden – eingeschaltet und in Reichweite?".into()))
+    }
+}
+
 /// Connects (or reconnects) `peripheral`, subscribes to replies and state
 /// events and starts feeding them into `inbox`. The init handshake goes to
 /// the given characteristics. Returns the WRITE characteristic and the task
 /// that forwards notifications.
-async fn link(peripheral: &Peripheral, inbox: &Inbox, init_write: bool) -> Result<(Characteristic, JoinHandle<()>)> {
+async fn link(central: &Adapter, peripheral: &Peripheral, inbox: &Inbox, init_write: bool) -> Result<(Characteristic, JoinHandle<()>)> {
     if !peripheral.is_connected().await.unwrap_or(false) {
+        rediscover(central, peripheral).await?;
         peripheral.connect().await.map_err(ble_err)?;
     }
     peripheral.discover_services().await.map_err(ble_err)?;
@@ -199,6 +222,7 @@ pub struct BleTransport {
     /// Own runtime for btleplug; `Option` so `Drop` can hand it to a plain
     /// thread (a runtime must not be dropped inside another one).
     rt: Option<Runtime>,
+    central: Adapter,
     peripheral: Peripheral,
     write_char: Characteristic,
     inbox: Inbox,
@@ -213,7 +237,7 @@ impl BleTransport {
     pub fn connect(id: &str) -> Result<(BleTransport, String)> {
         let rt = Runtime::new().map_err(ble_err)?;
         let inbox: Inbox = Arc::new((Mutex::new(Buffers::default()), Condvar::new()));
-        let (peripheral, write_char, name) = rt.block_on(async {
+        let (central, peripheral, write_char, name) = rt.block_on(async {
             let manager = Manager::new().await.map_err(ble_err)?;
             let central = adapter(&manager).await?;
             // The adapter must have seen the device recently; scan briefly until it shows up.
@@ -231,9 +255,9 @@ impl BleTransport {
             };
             let _ = central.stop_scan().await;
             let name = peripheral.properties().await.ok().flatten().and_then(|p| p.local_name).unwrap_or_default();
-            let (w, task) = link(&peripheral, &inbox, true).await?;
+            let (w, task) = link(&central, &peripheral, &inbox, true).await?;
             tokio::time::sleep(Duration::from_secs(1)).await;
-            Ok::<_, Error>((peripheral, (w, task), name))
+            Ok::<_, Error>((central, peripheral, (w, task), name))
         })?;
         let (write_char, task) = write_char;
         {
@@ -241,7 +265,7 @@ impl BleTransport {
             b.read.clear();
             b.control.clear();
         }
-        let t = BleTransport { rt: Some(rt), peripheral, write_char, inbox, notify_task: Mutex::new(Some(task)), job_mode: AtomicBool::new(false) };
+        let t = BleTransport { rt: Some(rt), central, peripheral, write_char, inbox, notify_task: Mutex::new(Some(task)), job_mode: AtomicBool::new(false) };
         Ok((t, name))
     }
 
@@ -252,7 +276,7 @@ impl BleTransport {
             old.abort();
         }
         let (_, task) = self.rt().block_on(async {
-            tokio::time::timeout(Duration::from_secs(20), link(&self.peripheral, &self.inbox, false))
+            tokio::time::timeout(Duration::from_secs(30), link(&self.central, &self.peripheral, &self.inbox, false))
                 .await
                 .unwrap_or(Err(Error::Timeout("Bluetooth neu verbinden")))
         })?;
@@ -318,6 +342,10 @@ impl Transport for BleTransport {
             }
         }
         Ok(())
+    }
+
+    fn reconnect(&self) -> Result<()> {
+        self.relink()
     }
 
     fn set_job_mode(&self, on: bool) {

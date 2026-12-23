@@ -30,6 +30,9 @@ pub fn log_path() -> std::path::PathBuf {
 }
 
 pub(crate) fn log(line: &str) {
+    if cfg!(test) {
+        return;
+    }
     use std::io::Write;
     let path = log_path();
     if let Some(dir) = path.parent() {
@@ -62,6 +65,10 @@ pub(crate) fn show(bytes: &[u8]) -> String {
     s
 }
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the registration marks are searched if the connection drops.
+const REGISTRATION_ATTEMPTS: usize = 3;
+/// How long to try to reconnect after losing the link during that search.
+const RECONNECT_FOR: Duration = Duration::from_secs(120);
 /// Plot data goes out in packets of at most 1 KiB (like Silhouette Studio).
 pub const PLOT_CHUNK: usize = 1024;
 
@@ -305,8 +312,9 @@ impl Plotter {
 
     /// Waits for the result of a registration-mark search. The device may
     /// send several messages (e.g. `    0,    0`, `    0`, `    1`); a
-    /// padded `0` on its own means the marks were found.
-    fn await_registration(&self, cancel: &AtomicBool) -> Result<()> {
+    /// padded `0` on its own means the marks were found. `Ok(false)`: the
+    /// connection dropped meanwhile, so the result will never arrive.
+    fn await_registration(&self, cancel: &AtomicBool) -> Result<bool> {
         log("waiting for registration result");
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut buf: Vec<u8> = Vec::new();
@@ -328,9 +336,13 @@ impl Plotter {
                             // Swallow trailing status messages.
                             sleep(Duration::from_millis(300));
                             self.drain();
-                            return Ok(());
+                            return Ok(true);
                         }
                     }
+                }
+                Err(Error::Timeout(_)) if !self.is_alive() => {
+                    log("link lost during registration");
+                    return Ok(false);
                 }
                 Err(Error::Timeout(_)) => {}
                 Err(e) => return Err(e),
@@ -341,6 +353,57 @@ impl Plotter {
             "Passermarken nicht gefunden (Antworten des Plotters: {got}). Protokoll: {}",
             log_path().display()
         )))
+    }
+
+    /// Reconnects after a dropout, retrying for up to [`RECONNECT_FOR`].
+    fn reconnect(&self, cancel: &AtomicBool) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Other("Abgebrochen.".into()));
+            }
+            match self.transport.reconnect() {
+                Ok(()) => {
+                    log("reconnected");
+                    return Ok(());
+                }
+                Err(e) => {
+                    log(&format!("reconnect failed: {e}"));
+                    if start.elapsed() > RECONNECT_FOR {
+                        return Err(Error::Other("Verbindung zum Plotter bei der Passermarken-Suche verloren.".into()));
+                    }
+                    sleep(Duration::from_secs(1));
+                }
+            }
+        }
+    }
+
+    /// Sets up the media and searches the registration marks. If the
+    /// connection drops during the search its result is lost, but nothing has
+    /// been cut yet: reconnect and search again.
+    fn register(&self, setup: &[String], search: &str, cancel: &AtomicBool) -> Result<()> {
+        for attempt in 1..=REGISTRATION_ATTEMPTS {
+            if attempt > 1 {
+                self.reconnect(cancel)?;
+                // The cutter finishes the interrupted search on its own.
+                let st = self.wait_ready(Duration::from_secs(90), cancel)?;
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Other("Abgebrochen.".into()));
+                }
+                if st != State::Ready {
+                    return Err(Error::Timeout("Passermarken-Suche"));
+                }
+                log("searching the registration marks again");
+                self.initialize()?;
+                self.send(setup)?;
+            }
+            self.drain();
+            self.send(&[search.to_string()])?;
+            if self.await_registration(cancel)? {
+                return Ok(());
+            }
+        }
+        Err(Error::Other("Verbindung zum Plotter bei der Passermarken-Suche verloren.".into()))
     }
 
     /// Sends a whole job. Plot data goes out in ≤1 KiB packets; after each
@@ -387,10 +450,12 @@ impl Plotter {
         self.send(&job.setup)?;
         if let Some(search) = &job.registration {
             on_phase(Phase::Registering);
-            self.drain();
-            self.send(&[search.clone()])?;
-            if let Err(e) = self.await_registration(cancel) {
-                let _ = self.send(&job.trailer);
+            if let Err(e) = self.register(&job.setup, search, cancel) {
+                // Without a link there is nobody to tell; do not hang on it.
+                self.transport.set_job_mode(false);
+                if self.is_alive() {
+                    let _ = self.send(&job.trailer);
+                }
                 return Err(e);
             }
         }
@@ -436,5 +501,106 @@ impl Plotter {
         self.wait_ready(Duration::from_secs(3600), &never)?;
         self.send(&job.trailer)?;
         Ok(Outcome::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    /// Simulated cutter whose link drops during the first `drops` searches.
+    #[derive(Default)]
+    struct Fake {
+        drops: usize,
+        dead: bool,
+        can_reconnect: bool,
+        searches: usize,
+        written: Vec<String>,
+        replies: VecDeque<Vec<u8>>,
+    }
+
+    struct FakeTransport(Arc<Mutex<Fake>>);
+
+    impl Transport for FakeTransport {
+        fn write(&self, data: &[u8], _: Duration) -> Result<()> {
+            let mut f = self.0.lock().unwrap();
+            assert!(!f.dead, "write on a dead link");
+            let text = String::from_utf8_lossy(data).into_owned();
+            if data == [ESC, 0x05] {
+                f.replies.push_back(b"0\x03".to_vec());
+            } else if text.starts_with("TB123") {
+                f.searches += 1;
+                if f.searches <= f.drops {
+                    f.dead = true;
+                } else {
+                    f.replies.push_back(b"    0\x03".to_vec());
+                }
+            } else if ["FG", "TB71", "FA"].iter().any(|q| text.starts_with(q)) {
+                f.replies.push_back(b"x\x03".to_vec());
+            }
+            f.written.push(text);
+            Ok(())
+        }
+        fn read(&self, _: Duration) -> Result<Vec<u8>> {
+            self.0.lock().unwrap().replies.pop_front().ok_or(Error::Timeout("Lesen"))
+        }
+        fn is_alive(&self) -> bool {
+            !self.0.lock().unwrap().dead
+        }
+        fn reconnect(&self) -> Result<()> {
+            let mut f = self.0.lock().unwrap();
+            if !f.can_reconnect {
+                return Err(Error::Other("weg".into()));
+            }
+            f.dead = false;
+            Ok(())
+        }
+        fn drain(&self) {
+            self.0.lock().unwrap().replies.clear();
+        }
+        fn kind(&self) -> &'static str {
+            "Test"
+        }
+    }
+
+    fn run(drops: usize, can_reconnect: bool, cancel: bool) -> (Result<Outcome>, Arc<Mutex<Fake>>) {
+        let fake = Arc::new(Mutex::new(Fake { drops, can_reconnect, ..Default::default() }));
+        let p = Plotter::with_transport(Box::new(FakeTransport(fake.clone())), MODELS[0]);
+        let job = Job {
+            setup: vec!["TG3".into()],
+            registration: Some("TB123,1,1,117,75".into()),
+            passes: vec![schnittwerk_core::gpgl::Pass { tool: vec!["FX33,1".into()], plot: vec!["M1,1".into(), "D2,2".into()] }],
+            trailer: vec!["L0".into()],
+        };
+        let r = p.run_job(&job, &AtomicBool::new(cancel), &AtomicBool::new(false), |_, _| {}, |_| {});
+        (r, fake)
+    }
+
+    #[test]
+    fn link_lost_during_registration_searches_again_and_cuts_once() {
+        let (r, f) = run(1, true, false);
+        assert!(matches!(r, Ok(Outcome::Done)), "{r:?}");
+        let f = f.lock().unwrap();
+        assert_eq!(f.searches, 2);
+        assert_eq!(f.written.iter().filter(|w| w.starts_with("TG3")).count(), 2);
+        assert_eq!(f.written.iter().filter(|w| w.starts_with("M1,1")).count(), 1);
+    }
+
+    #[test]
+    fn registration_gives_up_without_cutting() {
+        let (r, f) = run(usize::MAX, true, false);
+        assert!(r.is_err());
+        let f = f.lock().unwrap();
+        assert_eq!(f.searches, REGISTRATION_ATTEMPTS);
+        assert!(!f.written.iter().any(|w| w.starts_with("M1,1")));
+    }
+
+    #[test]
+    fn cancel_during_registration_does_not_cut() {
+        let (r, f) = run(1, false, true);
+        assert!(r.is_err());
+        assert!(!f.lock().unwrap().written.iter().any(|w| w.starts_with("M1,1")));
     }
 }

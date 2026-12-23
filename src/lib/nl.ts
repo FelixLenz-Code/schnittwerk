@@ -747,6 +747,7 @@ export const NL: Record<string, string> = {
   "Plotter wird von einem anderen Programm benutzt.": "De plotter wordt door een ander programma gebruikt.",
   "Plotter per Bluetooth nicht gefunden – eingeschaltet und in Reichweite?": "Plotter niet gevonden via Bluetooth – staat hij aan en is hij binnen bereik?",
   "Kein Bluetooth-Adapter gefunden.": "Geen Bluetooth-adapter gevonden.",
+  "Verbindung zum Plotter bei der Passermarken-Suche verloren.": "Verbinding met de plotter verbroken tijdens het zoeken naar de registratiemarkeringen.",
   "Abgebrochen.": "Geannuleerd.",
   "Bild nicht mehr im Speicher – bitte neu laden.": "De afbeelding staat niet meer in het geheugen – laad hem opnieuw.",
   "Die Ecken bilden kein gültiges Viereck.": "De hoeken vormen geen geldige vierhoek.",

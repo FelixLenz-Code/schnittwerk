@@ -747,6 +747,7 @@ export const FR: Record<string, string> = {
   "Plotter wird von einem anderen Programm benutzt.": "La machine est utilisée par un autre programme.",
   "Plotter per Bluetooth nicht gefunden – eingeschaltet und in Reichweite?": "Machine introuvable en Bluetooth – est-elle allumée et à portée ?",
   "Kein Bluetooth-Adapter gefunden.": "Aucun adaptateur Bluetooth trouvé.",
+  "Verbindung zum Plotter bei der Passermarken-Suche verloren.": "Connexion à la machine perdue pendant la recherche des repères d'alignement.",
   "Abgebrochen.": "Annulé.",
   "Bild nicht mehr im Speicher – bitte neu laden.": "L'image n'est plus en mémoire – rechargez-la.",
   "Die Ecken bilden kein gültiges Viereck.": "Les coins ne forment pas un quadrilatère valide.",
